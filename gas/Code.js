@@ -1010,7 +1010,9 @@ function buildVehicleRowValues_(form, row, imgUrl, activeStatus) {
     vehicleFormField_(form, 'currentMile', row, 7, 0),
     vehicleFormField_(form, 'parkingSpot', row, 8, ''),
     vehicleFormField_(form, 'actExpiry', row, 9, ''),
-    vehicleFormField_(form, 'remarks', row, 10, ''),
+    (form && Object.prototype.hasOwnProperty.call(form, 'remarks') && form.remarks !== undefined && form.remarks !== null)
+      ? String(form.remarks)
+      : (row && row[10] !== undefined && row[10] !== null ? String(row[10]) : ''),
     activeStatus,
     vehicleFormField_(form, 'leaseExpiry', row, 12, ''),
     vehicleFormField_(form, 'serviceLastDate', row, 13, ''),
@@ -1899,13 +1901,12 @@ function saveVehicle(form, clientIp, token) {
       imgUrl = uploadImageToDrive(form.imageBase64, (form.plate || 'vehicle') + "_image_" + new Date().getTime());
     }
 
-    const activeStatus = vehicleFormField_(form, 'status', null, 0, 'ACTIVE');
-
     if (form.id) {
       const data = sheet.getDataRange().getValues();
       for (let i = 1; i < data.length; i++) {
         if (data[i][0] == form.id) {
           const row = data[i];
+          const activeStatus = vehicleFormField_(form, 'status', row, 11, 'ACTIVE');
           const isHistoryNextDueUpdate = String(form.managementAction || '') === 'แก้ไขรอบถัดไปประวัติ'
             && form.serviceHistoryEditIndex !== undefined
             && form.serviceHistoryEditIndex !== ''
@@ -1989,6 +1990,7 @@ function saveVehicle(form, clientIp, token) {
         return { success: false, msg: 'กรุณาระบุไมล์ล่าสุดของรถใหม่' };
       }
       form.currentMile = currentMileNum;
+      const activeStatus = vehicleFormField_(form, 'status', null, 0, 'ACTIVE');
       const values = buildVehicleRowValues_(form, [], imgUrl || '', activeStatus);
       sheet.appendRow([newId].concat(values));
       clearAppCache_();
