@@ -33,15 +33,30 @@
             if (!token) token = value;
           }
         }
-        if (!token || !window.EMD_GAS_API_URL) return;
-        var args = JSON.stringify([false, token]);
+        if (!window.EMD_GAS_API_URL) return;
+        var read = function (key) {
+          try { return localStorage.getItem(key) || ''; } catch (e) { return ''; }
+        };
+        // เซสชันฝั่งเซิร์ฟเวอร์อยู่ได้ 6 ชม. — ถ้ารู้ว่าหมดแล้วและจำรหัสไว้ ให้ล็อกอินใหม่ทันทีแทนการถามก่อนหนึ่งรอบ
+        var touched = Number(read('emdcar_session_touch_v1')) || 0;
+        var expired = !!token && !read(keys[0]) && touched > 0 && (Date.now() - touched) > 355 * 60 * 1000;
+        window.__emdSessionExpired = expired;
+        var code = read('emdcar_gate_code_v1');
+        var action = 'getAppData';
+        var argList = [false, token];
+        if (!token || expired) {
+          if (code === 'emd2') { action = 'verifyEmdLogin'; argList = [code, true]; }
+          else if (code === 'tc') { action = 'verifyCompanyLogin'; argList = [code, '', true]; }
+          else if (!token) return;
+          else window.__emdSessionExpired = false;
+        }
+        var isLogin = action !== 'getAppData';
         var url = String(window.EMD_GAS_API_URL).replace(/\/$/, '') +
-          '?action=getAppData&args=' + encodeURIComponent(args) +
-          '&token=' + encodeURIComponent(token) +
-          '&emdToken=' + encodeURIComponent(token);
+          '?action=' + action + '&args=' + encodeURIComponent(JSON.stringify(argList)) +
+          (isLogin ? '' : '&token=' + encodeURIComponent(token) + '&emdToken=' + encodeURIComponent(token));
         window.__emdPrefetch = {
-          action: 'getAppData',
-          token: token,
+          action: action,
+          token: isLogin ? code : token,
           promise: fetch(url, { method: 'GET', credentials: 'omit', redirect: 'follow', cache: 'no-store' })
             .then(function (res) {
               return res.text().then(function (text) { return { ok: res.ok, status: res.status, text: text }; });
@@ -52,36 +67,12 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preconnect" href="https://cdn.tailwindcss.com">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css"></noscript>
   <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <noscript><link href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;500;600&display=swap" rel="stylesheet"></noscript>
-  <script>
-    window.tailwind = window.tailwind || {};
-    window.tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          colors: {
-            emd: {
-              50: '#eff6ff',
-              400: '#60a5fa',
-              500: '#3b82f6',
-              600: '#2563eb',
-              700: '#1d4ed8',
-              900: '#0f2847'
-            }
-          },
-          animation: { 'marquee': 'marquee 15s linear infinite' },
-          keyframes: { marquee: { '0%': { transform: 'translateX(100%)' }, '100%': { transform: 'translateX(-100%)' } } }
-        }
-      }
-    };
-  </script>
-  <script src="https://cdn.tailwindcss.com" defer></script>
   
   <style>
     :root {
@@ -550,6 +541,8 @@
     .emd-combobox-empty { padding: 0.65rem 0.75rem; font-size: 0.75rem; color: #94a3b8; text-align: center; }
   </style>
   <link rel="stylesheet" href="css/glass-theme.css">
+  <!-- สร้างจาก npm run build:css — รันใหม่ทุกครั้งที่เพิ่ม class ของ Tailwind -->
+  <link rel="stylesheet" href="css/tailwind.css">
 </head>
 <body class="emd-glass flex flex-col min-h-screen">
   <div id="app-loading" class="fixed inset-0 z-[100] flex items-center justify-center backdrop-blur-sm">
@@ -841,7 +834,7 @@
 
         <div id="bk-demo-car-wrap" class="hidden bg-slate-100 dark:bg-slate-700/50 p-4 rounded-xl border border-slate-300 dark:border-slate-600">
           <label class="flex items-start gap-2 cursor-pointer">
-            <input type="checkbox" id="bk-demo-car" class="rounded text-slate-500 mt-1" onchange="window.syncDemoCarBookingFields()">
+            <input type="checkbox" id="bk-demo-car" class="rounded text-slate-500 mt-1" onchange="window.syncDemoCarBookingFields(); window.filterAvailableCars();">
             <span class="text-sm font-medium text-slate-700 dark:text-slate-200">DEMO CAR — แสดงให้บริษัทเห็นเท่านั้น<br><span class="text-xs font-normal text-slate-500">กองไม่เห็น · บริษัทเห็นว่ามีคนใช้รถ · คนอื่นจองช่วงเดียวกันได้ตามปกติ · ไม่ต้องกรอกจุดหมาย/เบอร์ · Admin เห็นสีเทา · ไม่แจ้ง LINE</span></span>
           </label>
         </div>
@@ -958,7 +951,7 @@
            </div>
            <div>
              <label class="block text-sm font-medium mb-1 text-blue-600 dark:text-blue-400">📌 หมายเหตุ / เหตุผลการปิด</label>
-             <input type="text" id="vh-remarks" placeholder="เช่น แอร์ไม่เย็น, ส่งซ่อมศูนย์..." class="w-full px-3 py-2 rounded-lg border outline-none dark:bg-slate-700 dark:border-slate-600">
+             <input type="text" id="vh-remarks" maxlength="500" placeholder="เช่น แอร์ไม่เย็น, ส่งซ่อมศูนย์..." class="w-full px-3 py-2 rounded-lg border outline-none dark:bg-slate-700 dark:border-slate-600">
            </div>
            <div id="vh-vehicle-group-wrap" class="md:col-span-2">
              <label class="block text-sm font-medium mb-1 text-purple-700 dark:text-purple-300">กลุ่มงานที่จองได้</label>
@@ -1049,10 +1042,10 @@
 
   <datalist id="user-list"></datalist>
   <datalist id="dept-list"></datalist>
-  <script src="js/api-client.js?v=7" defer></script>
+  <script src="js/api-client.js?v=8" defer></script>
   <script>
     const EMD_API_CLIENT_SRC = 'js/api-client.js';
-    const EMD_API_CLIENT_VER = '7';
+    const EMD_API_CLIENT_VER = '8';
     const EMD_CHART_SRC = 'https://cdn.jsdelivr.net/npm/chart.js';
     const EMD_FC_SRC = 'https://cdn.jsdelivr.net/npm/fullcalendar@6.1.10/index.global.min.js';
     const EMD_FLATPICKR_SRC = 'https://cdn.jsdelivr.net/npm/flatpickr';
@@ -1138,7 +1131,8 @@
     let dashboardAvailRangeStep = 'start';
     let statsSelectedMonth = '';
     let hasViewedCalendarBookingDetail = false;
-    const APP_CACHE_KEY = 'emdcar_appdata_v3';
+    const APP_CACHE_KEY = 'emdcar_appdata_v4';
+    const SESSION_TOUCH_STORAGE_KEY = 'emdcar_session_touch_v1';
     const APP_CACHE_STALE_MS = 30 * 60 * 1000;
     const APP_CACHE_MAX_MS = 24 * 60 * 60 * 1000;
     const ADMIN_SESSION_STORAGE_KEY = 'emdcar_admin_token_v1';
@@ -1176,8 +1170,19 @@
       if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return 0;
       return d.getTime();
     };
+    // หน้า Dashboard แปลงเวลาเดิมซ้ำหลายหมื่นครั้ง (รถ × การจอง) จึงจำผลไว้
+    const parsedTimeCache = new Map();
     const parseTimeSafe = (val) => {
       if (!val) return 0;
+      if (typeof val !== 'string') return parseTimeUncached(val);
+      let ms = parsedTimeCache.get(val);
+      if (ms === undefined) {
+        ms = parseTimeUncached(val);
+        parsedTimeCache.set(val, ms);
+      }
+      return ms;
+    };
+    const parseTimeUncached = (val) => {
       let s = String(val).trim();
       // เช็คว่าถ้าเป็น ISO string แบบสมบูรณ์แล้ว ให้ข้ามได้เลย
       if (s.endsWith('Z') || s.match(/([+-]\d{2}:\d{2})$/)) {
@@ -1894,12 +1899,17 @@
       }
     }
 
+    function touchSession() {
+      writePersistedItem(SESSION_TOUCH_STORAGE_KEY, String(Date.now()));
+    }
+
     function activateUserSession(role, token) {
       userRole = role;
       sessionToken = token || '';
       saveSessionToken(role, sessionToken);
       isReadOnly = role === 'COMPANY';
       try { localStorage.removeItem(getAppCacheStorageKey()); } catch (e) {}
+      touchSession();
       hideLoginGate();
       setRoleUiState();
       setAdminUiState(isAdmin);
@@ -1919,29 +1929,36 @@
       showLoginGate();
     };
 
+    /** ใช้คำขอที่ยิงล่วงหน้าใน <head> ถ้ามี */
+    function gateLoginRequest(action, code, args) {
+      const prefetched = typeof window.emdTakePrefetch === 'function' ? window.emdTakePrefetch(action, code) : null;
+      if (!prefetched) return apiCall(action, args);
+      return prefetched.catch(function () { return apiCall(action, args); });
+    }
+
     function performGateLogin(code, options) {
       options = options || {};
       code = String(code || '').trim().toLowerCase();
       if (!code) return Promise.resolve({ success: false, msg: 'กรุณาใส่รหัสเข้าใช้งาน' });
 
-      function finish(res, role, loadFull) {
+      function finish(res, role) {
         if (res && res.success) {
           activateUserSession(role, res.token);
           if (options.remember) saveGateAccessCode(code);
           else clearGateAccessCode();
-          return { success: true, loadFull: loadFull };
+          return { success: true, data: (!isAdmin && res.data) || null };
         }
         return { success: false, msg: (res && res.msg) || 'รหัสไม่ถูกต้อง' };
       }
 
       if (code === 'emd2') {
-        return apiCall('verifyEmdLogin', ['emd2']).then(function (res) {
-          return finish(res, 'EMD', isAdmin);
+        return gateLoginRequest('verifyEmdLogin', code, ['emd2', true]).then(function (res) {
+          return finish(res, 'EMD');
         });
       }
       if (code === 'tc') {
-        return apiCall('verifyCompanyLogin', ['tc', '']).then(function (res) {
-          return finish(res, 'COMPANY', false);
+        return gateLoginRequest('verifyCompanyLogin', code, ['tc', '', true]).then(function (res) {
+          return finish(res, 'COMPANY');
         });
       }
       return Promise.resolve({ success: false, msg: 'รหัสไม่ถูกต้อง' });
@@ -1951,14 +1968,21 @@
       const code = String((document.getElementById('gate-access-code') || {}).value || '').trim();
       const rememberEl = document.getElementById('gate-remember');
       const remember = !rememberEl || rememberEl.checked;
-      performGateLogin(code, { remember: remember }).then(function (result) {
+      const btn = document.querySelector('#login-gate button[type="submit"]');
+      if (btn && btn.disabled) return;
+      if (btn) { btn.disabled = true; btn.textContent = 'กำลังเข้าสู่ระบบ...'; }
+      ensureApiClient().then(function () {
+        return performGateLogin(code, { remember: remember });
+      }).then(function (result) {
         if (result.success) {
-          loadData();
+          loadData({ preloaded: result.data }).catch(function () {});
         } else {
           showLoginGate(result.msg);
         }
       }).catch(function (err) {
         showLoginGate(err.message || 'เชื่อมต่อไม่สำเร็จ');
+      }).finally(function () {
+        if (btn) { btn.disabled = false; btn.textContent = 'เข้าสู่ระบบ'; }
       });
     };
 
@@ -2283,7 +2307,16 @@
       return has;
     }
 
+    function removeOldAppCaches() {
+      try {
+        Object.keys(localStorage).forEach(function (key) {
+          if (key.indexOf('emdcar_appdata_') === 0 && key.indexOf(APP_CACHE_KEY) !== 0) localStorage.removeItem(key);
+        });
+      } catch (e) {}
+    }
+
     async function bootApp() {
+      removeOldAppCaches();
       const hasLocal = applyOptimisticLocalSession();
       const staleNow = hasLocal ? readCache(true) : null;
       if (staleNow) {
@@ -2306,18 +2339,21 @@
       initBookingComboboxes();
       flatReady.then(initBookingDatePickers).catch(function () {});
 
-      if (hasLocal) {
+      const savedCode = readGateAccessCode();
+      const mustRelogin = !!(window.__emdSessionExpired && savedCode && !isAdmin);
+      if (hasLocal && !mustRelogin) {
         return loadData({ skipStalePaint: !!staleNow }).catch(function () {});
       }
 
-      const savedCode = readGateAccessCode();
       if (savedCode) {
         try {
           const autoResult = await performGateLogin(savedCode, { remember: true });
           if (autoResult.success) {
-            return loadData().catch(function () {});
+            return loadData({ skipStalePaint: !!staleNow, preloaded: autoResult.data }).catch(function () {});
           }
-        } catch (e) {}
+        } catch (e) {
+          if (hasLocal) return loadData({ skipStalePaint: !!staleNow }).catch(function () {});
+        }
       }
       showLoginGate();
     }
@@ -2942,19 +2978,18 @@
       } else if (tabId === 'groups') {
         refreshGroupManager();
       } else if (tabId === 'logs' && isAdmin) {
-        loadLogsIfNeeded();
+        loadLogs();
       }
     }
 
-    function loadLogsIfNeeded() {
-      if (appData.logs && appData.logs.length > 0) return;
+    function loadLogs() {
       apiCall('getAppLogs').then(function (res) {
         if (!res || !res.logs) return;
         appData.logs = res.logs;
         renderLogs(res.logs);
         writeCache(appData);
       }).catch(function (err) {
-        console.error('loadLogsIfNeeded', err);
+        console.error('loadLogs', err);
       });
     }
 
@@ -2983,6 +3018,7 @@
       if (!savedCode) return Promise.resolve(null);
       return performGateLogin(savedCode, { remember: true }).then(function (loginRes) {
         if (!loginRes || !loginRes.success) return null;
+        if (loginRes.data) return loginRes.data;
         return fetchAppData(sessionToken || '');
       }).catch(function () { return null; });
     }
@@ -3012,7 +3048,10 @@
       const stale = readCache(true);
       const requestKey = 'core';
 
-      if (stale && options.keepLocal !== true && options.skipStalePaint !== true) {
+      const preloaded = options.preloaded && Array.isArray(options.preloaded.vehicles) ? options.preloaded : null;
+      if (preloaded) {
+        bumpAppDataEpoch();
+      } else if (stale && options.keepLocal !== true && options.skipStalePaint !== true) {
         initApp(stale, true);
         hideLoading();
       } else if (!silent && options.skipStalePaint !== true) {
@@ -3025,7 +3064,7 @@
 
       const seq = ++loadDataSeq;
       const epoch = appDataEpoch;
-      const tracked = fetchAppDataWithFallback().then(function (data) {
+      const tracked = (preloaded ? Promise.resolve(preloaded) : fetchAppDataWithFallback()).then(function (data) {
         if (seq !== loadDataSeq || epoch !== appDataEpoch) return data;
         if (data && data.requiresAuth) {
           logoutSession();
@@ -3040,13 +3079,13 @@
           userRole = data.role;
         }
         if (data.readOnly) isReadOnly = true;
+        touchSession();
         const prevLogs = (appData && appData.logs) || [];
         initApp(data, false);
         if (prevLogs.length && !(appData.logs && appData.logs.length)) {
           appData.logs = prevLogs;
           renderLogs(prevLogs);
         }
-        if (isAdmin) loadLogsIfNeeded();
         return data;
       }).catch(function (err) {
         if (!stale) {
@@ -3067,7 +3106,8 @@
     }
 
     function reloadAfterMutation() {
-      loadData({ silent: true, keepLocal: true });
+      bumpAppDataEpoch(); // คำขอที่เริ่มก่อนการบันทึกถือว่าเก่า
+      loadData({ silent: true, keepLocal: true }).catch(function (err) { console.error('reloadAfterMutation', err); });
     }
 
     function bumpAppDataEpoch() {
@@ -3263,9 +3303,7 @@
       setRoleUiState();
       renderCars(appData.vehicles);
       if (!isChartsRendered && options.renderCharts !== false) renderCharts();
-      loadLogsIfNeeded();
-      refreshNameManager();
-      refreshGroupManager();
+      // Logs / รายชื่อ / กลุ่มรถ โหลดเมื่อเปิดแท็บนั้น ไม่ยิงพร้อมกันตอนล็อกอิน
       refreshSearchReportForAdmin();
     }
 
@@ -3274,6 +3312,7 @@
       adminToken = '';
       nameManagerRows = [];
       clearAdminSessionToken();
+      try { localStorage.removeItem(getAppCacheStorageKey('ADMIN')); } catch (e) {}
       setAdminUiState(false);
       setRoleUiState();
       renderCars(appData.vehicles);
@@ -3314,16 +3353,17 @@
         preConfirm: () => {
           const user = document.getElementById('swal-user').value;
           const pass = document.getElementById('swal-pass').value;
-          return new Promise((resolve, reject) => {
-            apiCall('verifyAdminLogin', [user, pass]).then(res => resolve(res)).catch(reject);
+          return ensureApiClient().then(() => apiCall('verifyAdminLogin', [user, pass, true])).catch(err => {
+            Swal.showValidationMessage((err && err.message) || 'เชื่อมต่อไม่สำเร็จ');
+            return false;
           });
         }
       });
 
       if (formValues && formValues.success) {
-        activateAdminSession(formValues.token || '');
+        activateAdminSession(formValues.token || '', { renderCharts: false });
         hideLoginGate();
-        loadData({ silent: true });
+        loadData({ silent: true, preloaded: formValues.data }).catch(function () {});
         Swal.fire({ icon: 'success', title: 'สำเร็จ', text: 'เข้าสู่ระบบ Admin แล้ว', timer: 1500, showConfirmButton: false });
       } else if (formValues && !formValues.success) {
         Swal.fire({ icon: 'error', title: 'ข้อผิดพลาด', text: formValues.msg || 'ข้อมูลไม่ถูกต้อง', confirmButtonColor: '#3b82f6' });
@@ -3332,7 +3372,14 @@
 
     window.logoutAdmin = function() {
       deactivateAdminSession(true);
-      if (!userRole && !sessionToken) showLoginGate();
+      bumpAppDataEpoch();
+      if (!userRole && !sessionToken) {
+        initApp(null, true); // ไม่ทิ้งข้อมูลของ Admin ไว้บนหน้าจอ
+        refreshSearchReportForAdmin();
+        showLoginGate();
+      } else {
+        loadData().catch(function () {});
+      }
     }
 
     function renderMileageExemptCheckboxes() {
@@ -3392,9 +3439,13 @@
         companyHandoverEnabled: document.getElementById('st-company-handover').value
       };
       apiCall('saveAdminSettings', [obj], adminToken).then(res => {
-        showToast(res.msg, res.success); window.closeModal('settings-modal');
-        reloadAfterMutation(); 
-      }).catch(function () {}).finally(function () {
+        showToast(res.msg, res.success);
+        if (!res.success) return;
+        window.closeModal('settings-modal');
+        reloadAfterMutation();
+      }).catch(function (err) {
+        Swal.fire('ผิดพลาด', (err && err.message) || 'บันทึกการตั้งค่าไม่สำเร็จ', 'error');
+      }).finally(function () {
         btn.innerText = 'บันทึกการตั้งค่า'; btn.disabled = false;
       });
     };
@@ -3921,7 +3972,7 @@
       const settingBtnClass = compact
         ? 'absolute top-1.5 right-1.5 bg-white/95 hover:bg-white text-purple-600 px-2 py-0.5 rounded-full shadow text-[10px] font-bold border border-purple-200 z-10'
         : 'absolute top-2 right-2 bg-white/95 hover:bg-white text-purple-600 px-3 py-1 rounded-full shadow-md text-xs font-bold border border-purple-200 z-10 transition backdrop-blur-sm';
-      let settingBtn = isReadOnly ? '' : '<button onclick="window.openVehicleModal(\'' + car.id + '\')" class="' + settingBtnClass + '">อัปเดตข้อมูล</button>';
+      let settingBtn = '<button onclick="window.openVehicleModal(\'' + car.id + '\')" class="' + settingBtnClass + '">อัปเดตข้อมูล</button>';
       if (car.managedBy === 'COMPANY' && isProjectSpecificCar(car) && !isReadOnly) {
         settingBtn += '<span class="absolute top-2 left-2 bg-blue-500 text-white px-2 py-0.5 rounded-full text-xs font-bold z-10">TC</span>';
       }
@@ -3943,7 +3994,7 @@
           '<div class="absolute bottom-0 w-full p-2 bg-gradient-to-t from-black/60 to-transparent">' + actAlert + '</div>' +
         '</div>' +
         '<div class="' + bodyPad + ' flex-1 flex flex-col">' +
-          '<h3 class="' + titleClass + '">' + car.plate + ' <span class="text-xs font-normal text-slate-400">(' + car.type + ')</span></h3>' +
+          '<h3 class="' + titleClass + '">' + escapeHtml(car.plate) + ' <span class="text-xs font-normal text-slate-400">(' + escapeHtml(car.type) + ')</span></h3>' +
           '<div class="car-card-status">' + statusHtml + '</div>' +
           serviceHtml + leaseHtml + remarksHtml +
         '</div>' +
@@ -4087,9 +4138,9 @@
           const returnInfoHtml = hasReturnInfo ? `
             <div class="bg-emerald-50 dark:bg-emerald-900/20 p-3 rounded-xl mt-3 space-y-1 border border-emerald-100 dark:border-emerald-800/40">
               <p><strong>🔧 คืนรถ / อัปเดตข้อมูล</strong></p>
-              <p><strong>ไมล์ก่อนใช้:</strong> ${b.startMile || '-'}</p>
-              <p><strong>ไมล์หลังใช้:</strong> ${b.endMile || '-'}</p>
-              <p><strong>จุดจอดหลังใช้งาน:</strong> ${b.parkingSpot || '-'}</p>
+              <p><strong>ไมล์ก่อนใช้:</strong> ${escapeHtml(b.startMile || '-')}</p>
+              <p><strong>ไมล์หลังใช้:</strong> ${escapeHtml(b.endMile || '-')}</p>
+              <p><strong>จุดจอดหลังใช้งาน:</strong> ${escapeHtml(b.parkingSpot || '-')}</p>
             </div>
           ` : '';
           const mileageUpdateButtonHtml = (calendarOnly || hasPostTripData || isReadOnly) ? '' : `
@@ -4139,9 +4190,8 @@
     function refreshSearchReportForAdmin() {
       syncSearchReportDistanceColumn();
       const tbody = document.getElementById('search-results');
-      if (!tbody || !tbody.firstChild) return;
-      const first = tbody.firstChild.textContent || '';
-      if (first.includes('กรุณากด')) return;
+      const text = tbody ? tbody.textContent.trim() : '';
+      if (!text || text.includes('กรุณากด')) return; // ยังไม่เคยกดค้นหา
       searchBookings();
     }
 
@@ -4287,12 +4337,13 @@
         return;
       }
 
-      results.forEach(b => {
+      // ต่อเป็นข้อความก่อนแล้วใส่ครั้งเดียว — innerHTML += ทีละแถวทำให้หน้าเว็บค้างเมื่อมีหลายพันรายการ
+      tbody.innerHTML = results.map(b => {
         const km = getSearchBookingDistanceKm(b);
         const dist = km !== null ? km : '-';
         const distCell = isAdmin ? `<td class="p-3 text-center">${dist}</td>` : '';
-        tbody.innerHTML += `<tr class="dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/50"><td class="p-3 font-semibold text-purple-600 dark:text-purple-400">${escapeHtml(b.plate)}</td><td class="p-3">${formatUserNameColored(b)} <span class="text-xs text-slate-400">(${escapeHtml(b.dept || '-')})</span></td><td class="p-3">${escapeHtml(b.dest || '-')}</td><td class="p-3">${formatThaiDateTime(b.start)}</td><td class="p-3">${formatThaiDateTime(b.end)}</td>${distCell}</tr>`;
-      });
+        return `<tr class="dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/50"><td class="p-3 font-semibold text-purple-600 dark:text-purple-400">${escapeHtml(b.plate)}</td><td class="p-3">${formatUserNameColored(b)} <span class="text-xs text-slate-400">(${escapeHtml(b.dept || '-')})</span></td><td class="p-3">${escapeHtml(b.dest || '-')}</td><td class="p-3">${formatThaiDateTime(b.start)}</td><td class="p-3">${formatThaiDateTime(b.end)}</td>${distCell}</tr>`;
+      }).join('');
     }
 
     window.exportCSV = function() {
@@ -4303,20 +4354,27 @@
         return;
       }
 
-      let csvContent = "data:text/csv;charset=utf-8,\uFEFFBooking_ID,ทะเบียนรถ,ผู้ใช้งาน,แผนก,เริ่ม,สิ้นสุด,จุดหมาย,ไมล์ก่อนใช้,ไมล์หลังใช้,ระยะทาง(km)\n";
+      const csvCell = v => '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"';
+      let csvContent = "\uFEFFBooking_ID,ทะเบียนรถ,ผู้ใช้งาน,แผนก,เริ่ม,สิ้นสุด,จุดหมาย,ไมล์ก่อนใช้,ไมล์หลังใช้,ระยะทาง(km)\n";
       
       dataToExport.forEach(b => {
         const startM = parseSearchReportMileNumber(b.startMile);
         const endM = parseSearchReportMileNumber(b.endMile);
         const dist = getSearchBookingDistanceKm(b);
         const hasCompleteMileage = dist !== null;
-        csvContent += `"${b.id}","${b.plate}","${(b.name||'')} ${(b.surname||'')}","${b.dept}","${formatThaiDateTime(b.start)}","${formatThaiDateTime(b.end)}","${b.dest}",${hasCompleteMileage ? startM : ''},${hasCompleteMileage ? endM : ''},${dist}\n`;
+        csvContent += [
+          b.id, b.plate, (b.name || '') + ' ' + (b.surname || ''), b.dept,
+          formatThaiDateTime(b.start), formatThaiDateTime(b.end), b.dest,
+          hasCompleteMileage ? startM : '', hasCompleteMileage ? endM : '', hasCompleteMileage ? dist : ''
+        ].map(csvCell).join(',') + '\n';
       });
       
       const link = document.createElement("a"); 
-      link.setAttribute("href", encodeURI(csvContent)); 
+      const csvUrl = URL.createObjectURL(new Blob([csvContent], { type: 'text/csv;charset=utf-8' }));
+      link.setAttribute("href", csvUrl);
       link.setAttribute("download", `EMDCAR_Report_${new Date().toISOString().split('T')[0]}.csv`);
       document.body.appendChild(link); link.click(); document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(csvUrl), 10000);
     };
 
     function getSearchBookingDistanceKm(b) {
@@ -5165,8 +5223,8 @@
     function renderLogs(logs) { window.allLogs = logs; filterLogs(); }
     function filterLogs() {
       const q = document.getElementById('log-filter').value.toLowerCase();
-      document.getElementById('log-results').innerHTML = window.allLogs.filter(l => Object.values(l).join(' ').toLowerCase().includes(q))
-        .map(l => `<tr class="dark:text-slate-300"><td class="p-3">${formatThaiDateTime(l.timestamp)}</td><td class="p-3">${l.email}</td><td class="p-3">${l.action}</td><td class="p-3">${l.target}</td><td class="p-3">${l.detail}</td><td class="p-3">${l.reason}</td><td class="p-3 font-mono text-xs">${l.ip || '-'}</td></tr>`).join('');
+      document.getElementById('log-results').innerHTML = (window.allLogs || []).filter(l => Object.values(l).join(' ').toLowerCase().includes(q))
+        .map(l => `<tr class="dark:text-slate-300"><td class="p-3">${formatThaiDateTime(l.timestamp)}</td><td class="p-3">${escapeHtml(l.email)}</td><td class="p-3">${escapeHtml(l.action)}</td><td class="p-3">${escapeHtml(l.target)}</td><td class="p-3">${escapeHtml(l.detail)}</td><td class="p-3">${escapeHtml(l.reason)}</td><td class="p-3 font-mono text-xs">${escapeHtml(l.ip || '-')}</td></tr>`).join('');
     }
 
     window.closeModal = id => document.getElementById(id).style.display = 'none';
@@ -5313,6 +5371,7 @@
          if(car.status !== 'ACTIVE') return false; 
          const isOverlap = appData.bookings.some(function (b) {
             if (String(b.plate).trim() !== String(car.plate).trim() || String(b.id).trim() === String(currentId).trim()) return false;
+            if (isDemoBooking(b) || isDemoCarCheckboxChecked()) return false; // DEMO CAR ไม่บล็อกการจองจริง และกลับกัน
             if (bookingHasPostTripData(b)) return false;
             const bStart = parseTimeSafe(b.start);
             const bEnd = parseTimeSafe(b.end);
@@ -5494,10 +5553,10 @@
             window.toggleDept(true); 
           }
           
+          if (demoCb) demoCb.checked = !!(bk.demoCar || bk.fakeTc);
           window.filterAvailableCars();
           document.getElementById('bk-plate').value = bk.plate; 
           window.updateCarImage();
-          if (demoCb) demoCb.checked = !!(bk.demoCar || bk.fakeTc);
           window.syncDemoCarBookingFields();
         }
       }
@@ -5571,9 +5630,9 @@
       document.getElementById('vh-type').disabled = isReadonly;
       document.getElementById('vh-is-active').disabled = isReadonly;
       document.getElementById('vh-service-mile').readOnly = isReadonly;
-      document.getElementById('vh-remarks').readOnly = isReadonly;
+      // หมายเหตุ และ วัน พ.ร.บ. หมด แก้ได้ทุกคน (ดู updateVehicleInfo ใน Code.js)
       const submitBtn = document.getElementById('vh-submit-btn');
-      if (submitBtn) submitBtn.classList.toggle('hidden', isReadonly);
+      if (submitBtn) submitBtn.textContent = isReadonly ? 'บันทึกหมายเหตุ / วัน พ.ร.บ.' : 'บันทึกข้อมูลรถ';
       const currentMileEl = document.getElementById('vh-current-mile');
       if (currentMileEl) {
         currentMileEl.readOnly = isReadonly;
@@ -5618,7 +5677,10 @@
       const fpAct = document.getElementById('vh-act')._flatpickr;
       const fpLease = document.getElementById('vh-lease')._flatpickr;
       if(fpAct) fpAct.clear();
-      if(fpLease) fpLease.clear();
+      if(fpLease) {
+        fpLease.clear();
+        if (fpLease.altInput) fpLease.altInput.disabled = isReadonly;
+      }
 
       if(id) {
         // ✨ โค้ดตรงนี้แหละที่หายไป ผมเติมกลับมาให้แล้วครับ
@@ -5653,6 +5715,11 @@
           
           if(isAdmin) document.getElementById('vh-delete-btn').classList.remove('hidden');
         }
+        if (isReadonly) document.getElementById('vh-managed-company-wrap').classList.add('hidden');
+        window._vehicleInfoBefore = {
+          remarks: document.getElementById('vh-remarks').value,
+          actExpiry: document.getElementById('vh-act').value
+        };
       } else {
         document.getElementById('vh-is-active').value = "ACTIVE";
         if (currentMileEl) currentMileEl.value = '';
@@ -6064,7 +6131,7 @@
     };
 
     function getAppCacheStorageKey(role) {
-      return APP_CACHE_KEY + '_' + (role || userRole || 'anon');
+      return APP_CACHE_KEY + '_' + (role || (isAdmin ? 'ADMIN' : userRole) || 'anon');
     }
 
     function writeCache(data) {
@@ -6279,10 +6346,49 @@
       });
     };
 
+    /** ผู้ใช้ทั่วไปและบริษัท: ส่งเฉพาะหมายเหตุ / วัน พ.ร.บ. ที่เปลี่ยนจริง */
+    function submitVehicleInfo() {
+      const id = String(document.getElementById('vh-id').value || '').trim();
+      if (!id) return;
+      const before = window._vehicleInfoBefore || {};
+      const remarks = document.getElementById('vh-remarks').value.trim();
+      const actExpiry = document.getElementById('vh-act').value;
+      const obj = { id: id };
+      if (remarks !== String(before.remarks || '').trim()) obj.remarks = remarks;
+      if (actExpiry && actExpiry !== before.actExpiry) obj.actExpiry = actExpiry;
+      if (obj.remarks === undefined && obj.actExpiry === undefined) {
+        showToast('ไม่มีข้อมูลที่เปลี่ยนแปลง');
+        window.closeModal('vehicle-modal');
+        return;
+      }
+      const btn = document.getElementById('vh-submit-btn');
+      const label = btn.textContent;
+      btn.textContent = 'กำลังบันทึก...'; btn.disabled = true;
+      apiCall('updateVehicleInfo', [obj]).then(function (res) {
+        if (!res || !res.success) {
+          Swal.fire('ผิดพลาด', (res && res.msg) || 'บันทึกไม่สำเร็จ', 'error');
+          return;
+        }
+        const car = (appData.vehicles || []).find(function (v) { return String(v.id) === id; });
+        if (car) {
+          if (obj.remarks !== undefined) car.remarks = obj.remarks;
+          if (obj.actExpiry !== undefined) car.actExpiry = obj.actExpiry + 'T00:00:00+07:00';
+          renderCars(appData.vehicles);
+        }
+        showToast(res.msg);
+        window.closeModal('vehicle-modal');
+        reloadAfterMutation();
+      }).catch(function (err) {
+        Swal.fire('ผิดพลาด', err.message || 'บันทึกไม่สำเร็จ', 'error');
+      }).finally(function () {
+        btn.textContent = label; btn.disabled = false;
+      });
+    }
+
     window.submitVehicle = function(e) {
       e.preventDefault();
       if (!isAdmin || !adminToken) {
-        Swal.fire('ไม่มีสิทธิ์', 'เฉพาะ Admin เท่านั้นที่แก้ไขข้อมูลรถได้', 'warning');
+        submitVehicleInfo();
         return;
       }
       const btn = document.getElementById('vh-submit-btn'); btn.innerText = 'กำลังบันทึก...'; btn.disabled = true;

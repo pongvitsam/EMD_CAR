@@ -9,7 +9,11 @@ const SCHEMA_READY_CACHE_KEY = 'SCHEMA_READY_V5';
 const DEMO_CAR_BOOKER_NAME = 'พนักงานการไฟฟ้า';
 const DEMO_CAR_CALENDAR_COLOR = '#9ca3af';
 const COMPANY_CALENDAR_ONLY_DEST = 'งาน กปภ.';
-const CACHE_TTL_SEC = 600;
+// ต้องนานกว่ารอบ trigger 15 นาที (deliveryReminderCheck) ที่คอยอุ่นแคช เพื่อไม่ให้ผู้ใช้เจอแคชเย็น
+const CACHE_TTL_SEC = 1500;
+const APP_DATA_VERSION_KEY = 'APP_DATA_VERSION';
+const SESSION_PRUNE_LOGIN_MAX = 3;
+const VEHICLE_REMARKS_MAX_LEN = 500;
 const LOGS_CACHE_TTL_SEC = 180;
 const CACHE_ITEM_MAX = 90000;
 const ADMIN_SESSION_CACHE_PREFIX = 'ADMIN_SESSION_';
@@ -177,8 +181,16 @@ function removeCachedText_(cache, key) {
   }
 }
 
+function readAppDataVersion_(cache) {
+  try { return cache.get(APP_DATA_VERSION_KEY) || ''; } catch (err) { return ''; }
+}
+
 function clearAppCache_() {
+  // ให้ค่าที่เพิ่งแก้ลงชีตจริงก่อนล้างแคช มิฉะนั้นคำขออื่นอาจอ่านค่าเก่ากลับมาเก็บ
+  try { SpreadsheetApp.flush(); } catch (err) {}
   const cache = CacheService.getScriptCache();
+  // เปลี่ยนเวอร์ชันก่อน เพื่อให้การอ่านชีตที่เริ่มไปแล้วไม่เขียนข้อมูลเก่าทับแคช
+  try { cache.put(APP_DATA_VERSION_KEY, Utilities.getUuid(), 21600); } catch (err) {}
   removeCachedText_(cache, APP_DATA_CACHE_KEY);
   removeCachedText_(cache, APP_DATA_CORE_CACHE_KEY);
   cache.remove(APP_LOGS_CACHE_KEY);
@@ -197,6 +209,7 @@ function mutateAppDataCache_(mutator) {
   const keys = [APP_DATA_CACHE_KEY, APP_DATA_CORE_CACHE_KEY];
   let failed = false;
   let updated = 0;
+  try { cache.put(APP_DATA_VERSION_KEY, Utilities.getUuid(), 21600); } catch (err) {}
   for (let k = 0; k < keys.length; k++) {
     const key = keys[k];
     const payload = readAppDataCache_(cache, key);
@@ -244,9 +257,15 @@ function upsertBookingCache_(booking, vehiclePatch) {
 
 function withDataLock_(fn) {
   const lock = LockService.getScriptLock();
-  try { lock.waitLock(12000); } catch (err) {}
   try {
-    return fn();
+    lock.waitLock(12000);
+  } catch (err) {
+    throw new Error('ระบบกำลังบันทึกรายการอื่นอยู่ กรุณาลองใหม่อีกครั้ง');
+  }
+  try {
+    const result = fn();
+    SpreadsheetApp.flush();
+    return result;
   } finally {
     try { lock.releaseLock(); } catch (err) {}
   }
@@ -360,24 +379,36 @@ function sessionCachePrefix_(role) {
   return COMPANY_SESSION_CACHE_PREFIX;
 }
 
-function maybePruneExpiredSessions_() {
+function pruneExpiredProperties_(maxDeletes) {
   try {
     const props = PropertiesService.getScriptProperties();
     const all = props.getProperties();
-    const keys = Object.keys(all).filter(function (key) {
-      return key.indexOf(SESSION_PROP_PREFIX) === 0;
-    });
-    if (keys.length < 40) return;
     const now = Date.now();
-    keys.forEach(function (key) {
-      try {
-        const data = JSON.parse(all[key]);
-        if (!data || !data.exp || now > Number(data.exp)) props.deleteProperty(key);
-      } catch (err) {
-        props.deleteProperty(key);
+    let deleted = 0;
+    const keys = Object.keys(all);
+    for (let i = 0; i < keys.length && deleted < maxDeletes; i++) {
+      const key = keys[i];
+      let expired = false;
+      if (key.indexOf(SESSION_PROP_PREFIX) === 0) {
+        try {
+          const data = JSON.parse(all[key]);
+          expired = !data || !data.exp || now > Number(data.exp);
+        } catch (err) {
+          expired = true;
+        }
+      } else if (key.indexOf(LINE_REMINDER_CACHE_PREFIX) === 0) {
+        // ค่าที่เก็บคือเวลาเริ่มจอง — ผ่านไปแล้ว 1 วันไม่ต้องใช้กันส่งซ้ำอีก
+        const startMs = Number(all[key]);
+        expired = startMs > 0 && now > startMs + 86400000;
       }
-    });
-  } catch (err) {}
+      if (!expired) continue;
+      props.deleteProperty(key);
+      deleted++;
+    }
+    return deleted;
+  } catch (err) {
+    return 0;
+  }
 }
 
 function writeSession_(token, role) {
@@ -395,7 +426,8 @@ function writeSession_(token, role) {
 }
 
 function createSessionToken_(role) {
-  maybePruneExpiredSessions_();
+  // การลบทีละ key ช้า จึงลบเพียงเล็กน้อยตอนล็อกอิน ที่เหลือให้ trigger จัดการ
+  pruneExpiredProperties_(SESSION_PRUNE_LOGIN_MAX);
   const token = Utilities.getUuid();
   writeSession_(token, role);
   return token;
@@ -723,7 +755,7 @@ function migrateVehicleTcLineNotifyDefaults_(sheet) {
   if (lastRow < 2) return;
   const width = Math.max(sheet.getLastColumn(), VEHICLE_HEADERS.length);
   if (width < 23) sheet.getRange(1, 23).setValue('TcLineNotify');
-  const rows = sheet.getRange(2, 21, lastRow, 23).getValues();
+  const rows = sheet.getRange(2, 21, lastRow - 1, 3).getValues();
   let changed = false;
   for (let i = 0; i < rows.length; i++) {
     const managedBy = String(rows[i][0] || '').trim().toUpperCase();
@@ -733,7 +765,7 @@ function migrateVehicleTcLineNotifyDefaults_(sheet) {
       changed = true;
     }
   }
-  if (changed) sheet.getRange(2, 21, lastRow, 23).setValues(rows);
+  if (changed) sheet.getRange(2, 21, lastRow - 1, 3).setValues(rows);
 }
 
 function ensureDefaultVehicleGroups_(sheet) {
@@ -1174,9 +1206,9 @@ function dispatchApi_(action, args, token, clientIp) {
   switch (action) {
     case 'getAppData': return getAppData(!(args.length > 0 && args[0] === false), token || String(args[1] || ''));
     case 'getAppLogs': return getAppLogs_(token);
-    case 'verifyAdminLogin': return verifyAdminLogin(args[0], args[1]);
-    case 'verifyEmdLogin': return verifyEmdLogin(args[0]);
-    case 'verifyCompanyLogin': return verifyCompanyLogin(args[0], args[1]);
+    case 'verifyAdminLogin': return verifyAdminLogin(args[0], args[1], args[2]);
+    case 'verifyEmdLogin': return verifyEmdLogin(args[0], args[1]);
+    case 'verifyCompanyLogin': return verifyCompanyLogin(args[0], args[1], args[2]);
     case 'checkAdminSession': return checkAdminSession(args[0] || token);
     case 'checkEmdSession': return checkEmdSession(args[0] || token);
     case 'checkCompanySession': return checkCompanySession(args[0] || token);
@@ -1187,6 +1219,7 @@ function dispatchApi_(action, args, token, clientIp) {
     case 'saveNameOption': return saveNameOption(args[0], token);
     case 'saveVehicle': return saveVehicle(args[0], clientIp, token);
     case 'saveVehicleManagement': return saveVehicleManagement(token, args[0], clientIp);
+    case 'updateVehicleInfo': return updateVehicleInfo(args[0], clientIp, token);
     case 'deleteVehicle': return deleteVehicle(args[0], args[1], clientIp, token);
     case 'saveBooking': return saveBooking(args[0], clientIp, token);
     case 'deleteBooking': return deleteBooking(args[0], args[1], clientIp, token);
@@ -1204,8 +1237,8 @@ function dispatchApi_(action, args, token, clientIp) {
   }
 }
 
-function setupDatabase(ss) {
-  if (isSchemaReady_()) return ss || getSpreadsheet_();
+function setupDatabase(ss, force) {
+  if (!force && isSchemaReady_()) return ss || getSpreadsheet_();
   ss = ss || SpreadsheetApp.openById(SHEET_ID);
   if (!ss.getSheetByName('Name')) ss.insertSheet('Name').appendRow(['ชื่อ', 'นามสกุล', 'แผนก']);
   ensureVehiclesSheet_(ss);
@@ -1233,8 +1266,6 @@ function setupDatabase(ss) {
 }
 
 function buildAppPayload_(ss, includeLogs) {
-  ensureVehiclesSheet_(ss);
-  ensureBookingsExtraColumns_(ss);
   const vData = readTable_(getSheetOrThrow_(ss, 'Vehicles'), VEHICLE_HEADERS.length);
   const vehicles = vData.slice(1).map(r => ({
     id: r[0], plate: r[1], img: r[2], type: r[3], email: r[4], pass: r[5],
@@ -1350,6 +1381,24 @@ function stripSensitiveFields_(payload, role) {
   return Object.assign({}, payload, { settings: settings, vehicles: vehicles, logs: [] });
 }
 
+function buildAndCachePayload_(cache, wantLogs) {
+  const version = readAppDataVersion_(cache);
+  const ss = setupDatabase();
+  let payload;
+  try {
+    payload = buildAppPayload_(ss, wantLogs);
+  } catch (err) {
+    payload = buildAppPayload_(setupDatabase(ss, true), wantLogs);
+  }
+  const normalized = JSON.parse(JSON.stringify(payload));
+  // มีการแก้ข้อมูลระหว่างอ่านชีต: ส่งผลลัพธ์นี้ได้ แต่ห้ามเก็บลงแคช
+  if (readAppDataVersion_(cache) !== version) return normalized;
+  if (wantLogs) writeAppDataCache_(cache, APP_DATA_CACHE_KEY, JSON.stringify(normalized), CACHE_TTL_SEC);
+  const coreObj = wantLogs ? Object.assign({}, normalized, { logs: [] }) : normalized;
+  writeAppDataCache_(cache, APP_DATA_CORE_CACHE_KEY, JSON.stringify(coreObj), CACHE_TTL_SEC);
+  return normalized;
+}
+
 function loadAppPayload_(wantLogs) {
   const cache = CacheService.getScriptCache();
   const cacheKey = wantLogs ? APP_DATA_CACHE_KEY : APP_DATA_CORE_CACHE_KEY;
@@ -1361,24 +1410,24 @@ function loadAppPayload_(wantLogs) {
   try {
     normalized = readAppDataCache_(cache, cacheKey);
     if (normalized) return normalized;
-
-    const ss = getSpreadsheet_();
-    let payload;
-    try {
-      payload = buildAppPayload_(ss, wantLogs);
-    } catch (err) {
-      payload = buildAppPayload_(setupDatabase(ss), wantLogs);
-    }
-    const text = JSON.stringify(payload);
-    normalized = JSON.parse(text);
-    writeAppDataCache_(cache, cacheKey, text, CACHE_TTL_SEC);
-    if (wantLogs) {
-      const coreObj = Object.assign({}, normalized, { logs: [] });
-      writeAppDataCache_(cache, APP_DATA_CORE_CACHE_KEY, JSON.stringify(coreObj), CACHE_TTL_SEC);
-    }
-    return normalized;
+    return buildAndCachePayload_(cache, wantLogs);
   } finally {
     try { lock.releaseLock(); } catch (err) {}
+  }
+}
+
+/** เรียกจาก trigger ทุก 15 นาที: อ่านชีตใหม่ใส่แคชไว้ก่อน ผู้ใช้จึงไม่ต้องรออ่านชีตเอง */
+function warmAppCache_() {
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    locked = lock.tryLock(5000);
+    if (!locked) return;
+    buildAndCachePayload_(CacheService.getScriptCache(), false);
+  } catch (err) {
+    console.error('warmAppCache_', err);
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (err) {} }
   }
 }
 
@@ -1389,29 +1438,37 @@ function getAppData(includeLogs, token) {
   }
   refreshSession_(token, role);
 
-  const wantLogs = (includeLogs !== false) && role === 'ADMIN';
-  const normalized = loadAppPayload_(wantLogs);
+  return buildRolePayload_(role, includeLogs !== false);
+}
 
-  let payload = attachCurrentUser_(normalized);
+function buildRolePayload_(role, includeLogs) {
+  let payload = Object.assign({}, loadAppPayload_(includeLogs && role === 'ADMIN'));
+  if (role === 'COMPANY') {
+    payload = filterPayloadForCompany_(payload);
+  } else if (role === 'EMD') {
+    payload = stripSensitiveFields_(filterFakeBookingsFromEmd_(filterHiddenVehiclesFromPayload_(payload)), role);
+  } else if (role !== 'ADMIN') {
+    payload = stripSensitiveFields_(payload, role);
+  }
+  payload = attachCurrentUser_(payload);
+  if (role !== 'ADMIN') payload.logs = [];
   payload.role = role;
   payload.readOnly = role === 'COMPANY';
   payload.success = true;
-
-  if (role === 'COMPANY') {
-    payload = attachCurrentUser_(filterPayloadForCompany_(payload));
-    payload.role = 'COMPANY';
-    payload.readOnly = true;
-    payload.logs = [];
-  } else if (role === 'EMD') {
-    payload = attachCurrentUser_(stripSensitiveFields_(filterFakeBookingsFromEmd_(filterHiddenVehiclesFromPayload_(payload)), 'EMD'));
-    payload.role = 'EMD';
-    payload.logs = [];
-  } else if (role !== 'ADMIN') {
-    payload = stripSensitiveFields_(payload, role);
-    payload.logs = [];
-  }
-
   return payload;
+}
+
+/** ล็อกอินพร้อมข้อมูลเริ่มต้นในคำขอเดียว — ลดการวิ่งไปกลับ Apps Script หนึ่งรอบ */
+function loginResult_(role, token, withData) {
+  const result = { success: true, token: token, role: role };
+  if (withData === true) {
+    try {
+      result.data = buildRolePayload_(role, false);
+    } catch (err) {
+      console.error('loginResult_', err); // หน้าเว็บจะเรียก getAppData เองเมื่อไม่มี data
+    }
+  }
+  return result;
 }
 
 function getAppLogs_(token) {
@@ -1439,7 +1496,7 @@ function sha256Hex_(text, charset) {
   }).join('');
 }
 
-function verifyAdminLogin(user, passText) {
+function verifyAdminLogin(user, passText, withData) {
   const ss = getSpreadsheet_();
   const sData = getSheetOrThrow_(ss, 'Settings').getDataRange().getValues();
   let savedUser = '', savedPass = '';
@@ -1462,21 +1519,21 @@ function verifyAdminLogin(user, passText) {
   const storedLower = storedPass.toLowerCase();
   const hashMatch = utf8Hash.toLowerCase() === storedLower || defaultHash.toLowerCase() === storedLower;
   if (hashMatch || enteredPass === storedPass) {
-    return { success: true, token: createAdminSession_(), role: 'ADMIN' };
+    return loginResult_('ADMIN', createAdminSession_(), withData);
   }
   return { success: false, msg: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' };
 }
 
-function verifyEmdLogin(accessCode) {
+function verifyEmdLogin(accessCode, withData) {
   if (String(accessCode || '').trim().toLowerCase() === EMD_ACCESS_CODE) {
-    return { success: true, token: createEmdSession_(), role: 'EMD' };
+    return loginResult_('EMD', createEmdSession_(), withData);
   }
   return { success: false, msg: 'รหัสเข้าใช้งานไม่ถูกต้อง' };
 }
 
-function verifyCompanyLogin(user, passText) {
+function verifyCompanyLogin(user, passText, withData) {
   if (String(user || '').trim().toLowerCase() === COMPANY_USERNAME) {
-    return { success: true, token: createCompanySession_(), role: 'COMPANY' };
+    return loginResult_('COMPANY', createCompanySession_(), withData);
   }
   return { success: false, msg: 'ชื่อผู้ใช้ไม่ถูกต้อง' };
 }
@@ -1893,7 +1950,7 @@ function saveVehicle(form, clientIp, token) {
     const ss = setupDatabase();
     const sheet = getSheetOrThrow_(ss, 'Vehicles');
     const logSheet = getSheetOrThrow_(ss, 'Logs');
-    const actionEmail = Session.getActiveUser().getEmail() || 'Unknown User';
+    const actionEmail = getActionEmail_('ADMIN');
     const ip = resolveClientIp_(clientIp, form);
     
     let imgUrl = form.existingImg;
@@ -2000,6 +2057,80 @@ function saveVehicle(form, clientIp, token) {
   } catch (error) { return {success: false, msg: error.message}; }
 }
 
+/** ป้องกันข้อความจากผู้ใช้ถูกชีตตีความเป็นสูตร */
+function sheetSafeText_(value) {
+  const text = String(value == null ? '' : value);
+  return /^[=+\-@']/.test(text) ? "'" + text : text;
+}
+
+/** รับเฉพาะ YYYY-MM-DD ที่เป็นวันที่จริง */
+function parseDateOnlyStrict_(value) {
+  const m = String(value == null ? '' : value).trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (d.getFullYear() !== Number(m[1]) || d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return null;
+  return d;
+}
+
+/**
+ * ผู้ใช้ทุกบทบาทที่เข้าสู่ระบบแก้ได้เฉพาะ "หมายเหตุ" และ "วัน พ.ร.บ. หมด"
+ * แก้เฉพาะช่องที่ส่งมา ช่องอื่นของรถไม่ถูกแตะ — บริษัท (TC) แก้ได้เฉพาะรถที่ตัวเองเห็น
+ */
+function updateVehicleInfo(form, clientIp, token) {
+  try {
+    const role = requireAppSession_(token);
+    form = form || {};
+    const id = String(form.id || '').trim();
+    const hasRemarks = form.remarks !== undefined && form.remarks !== null;
+    const hasActExpiry = form.actExpiry !== undefined && form.actExpiry !== null;
+    if (!id) return { success: false, msg: 'ไม่พบรหัสรถ' };
+    if (!hasRemarks && !hasActExpiry) return { success: false, msg: 'ไม่มีข้อมูลที่ต้องแก้ไข' };
+
+    const remarks = hasRemarks ? String(form.remarks).trim() : '';
+    if (remarks.length > VEHICLE_REMARKS_MAX_LEN) {
+      return { success: false, msg: 'หมายเหตุยาวเกิน ' + VEHICLE_REMARKS_MAX_LEN + ' ตัวอักษร' };
+    }
+    const actExpiry = hasActExpiry ? parseDateOnlyStrict_(form.actExpiry) : null;
+    if (hasActExpiry && !actExpiry) return { success: false, msg: 'วัน พ.ร.บ. หมด ไม่ถูกต้อง' };
+
+    const ss = getSpreadsheet_();
+    const sheet = getSheetOrThrow_(ss, 'Vehicles');
+    let plate = '';
+    const changes = [];
+    withDataLock_(function () {
+      const data = readTable_(sheet, VEHICLE_HEADERS.length);
+      let index = -1;
+      for (let i = 1; i < data.length; i++) {
+        if (String(data[i][0]).trim() === id) { index = i; break; }
+      }
+      const row = index > 0 ? data[index] : null;
+      const hidden = row && String(row[11] || '') === 'HIDDEN';
+      if (!row || (role !== 'ADMIN' && hidden) || (role === 'COMPANY' && !isTcVisibleVehicleRow_(row))) {
+        throw new Error('ไม่พบรถในระบบ');
+      }
+      plate = row[1];
+      if (hasActExpiry) {
+        const oldMs = parseTimeSafe_(row[9]);
+        const oldText = oldMs ? Utilities.formatDate(new Date(oldMs), 'Asia/Bangkok', 'dd/MM/yyyy') : '-';
+        sheet.getRange(index + 1, 10).setValue(actExpiry);
+        changes.push('พ.ร.บ. หมด: ' + oldText + ' -> ' + Utilities.formatDate(actExpiry, 'Asia/Bangkok', 'dd/MM/yyyy'));
+      }
+      if (hasRemarks) {
+        sheet.getRange(index + 1, 11).setValue(sheetSafeText_(remarks));
+        changes.push('หมายเหตุ: ' + (String(row[10] || '') || '-') + ' -> ' + (remarks || '-'));
+      }
+      mutateAppDataCache_(function (payload) {
+        const car = (payload.vehicles || []).find(function (v) { return String(v.id).trim() === id; });
+        if (!car) return;
+        if (hasActExpiry) car.actExpiry = actExpiry.toISOString();
+        if (hasRemarks) car.remarks = remarks;
+      });
+    });
+    appendLogRow_(getSheetOrThrow_(ss, 'Logs'), getActionEmail_(role), 'UPDATE_VEHICLE_INFO', plate, changes.join(', '), '-', resolveClientIp_(clientIp, form));
+    return { success: true, msg: 'บันทึกข้อมูลรถเรียบร้อยครับ' };
+  } catch (error) { return { success: false, msg: error.message }; }
+}
+
 function setVehicleTcOptions_(token, vehicleId, companyVisibleOrEnabled, lineNotifyMaybe) {
   try {
     requireAdminSession_(token);
@@ -2061,11 +2192,11 @@ function setVehicleTcLineNotify(token, vehicleId, enabled) {
 
 function deleteVehicle(id, mode, clientIp, token) {
   try {
-    requireMutationAccess_(token);
+    requireAdminSession_(token);
     const ss = getSpreadsheet_();
     const vSheet = getSheetOrThrow_(ss, 'Vehicles');
     const vData = vSheet.getDataRange().getValues();
-    const actionEmail = Session.getActiveUser().getEmail() || 'Unknown User';
+    const actionEmail = getActionEmail_('ADMIN');
     const ip = sanitizeClientIp_(clientIp);
     
     for (let i = 1; i < vData.length; i++) {
@@ -2103,7 +2234,7 @@ function bookingRecordFromForm_(form, fname, lname, bookingId, contactPhone, sta
   const demoCar = !!(form && (
     form.demoCar === true || form.demoCar === 'YES' || form.demoCar === 'true' || form.demoCar === 1 || form.demoCar === '1' ||
     form.fakeTc === true || form.fakeTc === 'YES' || form.fakeTc === 'true' || form.fakeTc === 1 || form.fakeTc === '1'
-  )) || isDemoCarBooking_(existingRow);
+  ));
   return {
     id: bookingId,
     plate: form.plate,
@@ -2187,6 +2318,20 @@ function findSheetRowByPlate_(sheet, plate, hintRows) {
   return 0;
 }
 
+function hasBookingConflict_(bData, form, newStart, newEnd, isDemo) {
+  // DEMO CAR ไม่บล็อกการจองจริง และจองจริงไม่บล็อก DEMO CAR
+  if (isDemo) return false;
+  for (let i = 1; i < bData.length; i++) {
+    if (String(bData[i][1]).trim() !== String(form.plate).trim()) continue;
+    if (String(bData[i][0]).trim() === String(form.id || '').trim()) continue;
+    if (isDemoCarBooking_(bData[i])) continue;
+    const exEndMile = parseMileageNumberStrict_(bData[i][11]);
+    if (exEndMile !== null && exEndMile > 0) continue;
+    if (newStart < parseTimeSafe_(bData[i][6]) && newEnd > parseTimeSafe_(bData[i][5])) return true;
+  }
+  return false;
+}
+
 function saveBooking(form, clientIp, token) {
   try {
     const role = requireMutationAccess_(token);
@@ -2216,6 +2361,11 @@ function saveBooking(form, clientIp, token) {
       vData = readTable_(getSheetOrThrow_(ss, 'Vehicles'), VEHICLE_HEADERS.length);
     }
 
+    if (form.id && form.demoCar === undefined && form.fakeTc === undefined) {
+      // เช่น หน้าอัปเดตไมล์ที่ไม่ได้ส่งสถานะ DEMO CAR มา — ใช้ค่าเดิมของการจอง
+      const current = bData.find(function (b) { return String(b[0]).trim() === String(form.id).trim(); });
+      form.demoCar = !!current && isDemoCarBooking_(current);
+    }
     const wantDemoCar = !!(form && (
       form.demoCar === true || form.demoCar === 'YES' || form.demoCar === 'true' || form.demoCar === 1 || form.demoCar === '1' ||
       form.fakeTc === true || form.fakeTc === 'YES' || form.fakeTc === 'true' || form.fakeTc === 1 || form.fakeTc === '1'
@@ -2245,18 +2395,13 @@ function saveBooking(form, clientIp, token) {
       contactPhone = phoneValidation.phone || '';
     }
 
-    for (let i = 1; i < bData.length; i++) {
-      if (String(bData[i][1]).trim() !== String(form.plate).trim()) continue;
-      if (String(bData[i][0]).trim() === String(form.id).trim()) continue;
-      // DEMO CAR ไม่บล็อกการจองจริง และจองจริงไม่บล็อก DEMO CAR
-      if (wantDemoCar || isDemoCarBooking_(bData[i])) continue;
-      const exEndMile = parseMileageNumberStrict_(bData[i][11]);
-      if (exEndMile !== null && exEndMile > 0) continue;
-      const exStart = parseTimeSafe_(bData[i][5]);
-      const exEnd = parseTimeSafe_(bData[i][6]);
-      if (newStart < exEnd && newEnd > exStart) {
-        return {success: false, msg: 'มีการจองซ้ำซ้อน รถคันนี้ถูกจองในช่วงเวลานี้แล้วครับ'};
-      }
+    const conflictMsg = 'มีการจองซ้ำซ้อน รถคันนี้ถูกจองในช่วงเวลานี้แล้วครับ';
+    if (hasBookingConflict_(bData, form, newStart, newEnd, wantDemoCar)) {
+      return {success: false, msg: conflictMsg};
+    }
+    // ตรวจซ้ำภายใต้ lock ด้วยข้อมูลล่าสุด กันสองคนกดจองรถคันเดียวกันพร้อมกัน
+    function assertNoConflictLocked_(bSheet) {
+      if (hasBookingConflict_(readTable_(bSheet, 19), form, newStart, newEnd, wantDemoCar)) throw new Error(conflictMsg);
     }
 
     const actionEmail = getActionEmail_(role);
@@ -2320,6 +2465,7 @@ function saveBooking(form, clientIp, token) {
       withDataLock_(function () {
         const sheetRow = findSheetRowById_(bSheet, form.id, 1, bookingHint);
         if (!sheetRow) throw new Error('ไม่พบรหัสการจองนี้ในระบบ');
+        assertNoConflictLocked_(bSheet);
         if (hasPostTripMile) {
           const vRow = findSheetRowByPlate_(vSheet, form.plate, vehicleHint);
           if (vRow) {
@@ -2327,7 +2473,7 @@ function saveBooking(form, clientIp, token) {
             if (bookingParking) vSheet.getRange(vRow, 9).setValue(bookingParking);
           }
         }
-        bSheet.getRange(sheetRow, 2, 1, 13).setValues([[form.plate, fname, lname, form.dept, "'" + form.start, "'" + form.end, form.dest, form.driver, form.originalEmail, startMileValue, endMileValue, bookingParking, contactPhone]]);
+        bSheet.getRange(sheetRow, 2, 1, 13).setValues([[form.plate, fname, lname, form.dept, "'" + form.start, "'" + form.end, form.dest, form.driver, saved.userEmail, startMileValue, endMileValue, bookingParking, contactPhone]]);
         bSheet.getRange(sheetRow, 19).setValue(saved.demoCar ? 'YES' : 'NO');
         if (addedDept) clearAppCache_();
         else upsertBookingCache_(saved, vehiclePatch);
@@ -2337,7 +2483,7 @@ function saveBooking(form, clientIp, token) {
       return { success: true, msg: 'อัปเดตการจองและจุดจอดเรียบร้อยครับ', booking: saved, lineNotify: lineNotify };
     }
 
-    const newBookingId = 'B_' + new Date().getTime();
+    const newBookingId = 'B_' + new Date().getTime() + '_' + Math.floor(Math.random() * 1000);
     form.demoCar = wantDemoCar;
     form.fakeTc = wantDemoCar;
     const saved = bookingRecordFromForm_(form, fname, lname, newBookingId, contactPhone, startMileValue, endMileValue, bookingParking, actionEmail, null);
@@ -2345,6 +2491,7 @@ function saveBooking(form, clientIp, token) {
     const bSheet = getSheetOrThrow_(spreadsheet_(), 'Bookings');
     const vSheet = getSheetOrThrow_(spreadsheet_(), 'Vehicles');
     withDataLock_(function () {
+      assertNoConflictLocked_(bSheet);
       if (hasPostTripMile) {
         const vRow = findSheetRowByPlate_(vSheet, form.plate, vehicleHint);
         if (vRow) {
@@ -2765,6 +2912,8 @@ function getCompanyManagedPlates_(ss) {
 }
 
 function deliveryReminderCheck() {
+  warmAppCache_();
+  pruneExpiredProperties_(100);
   const ss = setupDatabase();
   const cfg = getLineConfig_();
   if (!cfg.token || !cfg.groupId) return;
@@ -2780,7 +2929,7 @@ function deliveryReminderCheck() {
 
   for (let i = 1; i < bData.length; i++) {
     const plateKey = normalizePlateKey_(bData[i][1]);
-    if (!companyPlates[plateKey]) continue;
+    if (!companyPlates[plateKey] || isDemoCarBooking_(bData[i])) continue;
     const startMs = parseTimeSafe_(bData[i][5]);
     if (!startMs || startMs <= now) continue;
     const diff = startMs - now;
@@ -2836,7 +2985,7 @@ function dailyDeliverySummary() {
 
   for (let i = 1; i < bData.length; i++) {
     const plateKey = normalizePlateKey_(bData[i][1]);
-    if (!companyPlates[plateKey]) continue;
+    if (!companyPlates[plateKey] || isDemoCarBooking_(bData[i])) continue;
     const startMs = parseTimeSafe_(bData[i][5]);
     if (!startMs) continue;
     const startKey = Utilities.formatDate(new Date(startMs), tz, 'yyyy-MM-dd');
@@ -2865,7 +3014,7 @@ function collectUpcomingCompanyBookingItems_(ss, horizonMs) {
   const items = [];
   for (let i = 1; i < bData.length; i++) {
     const plateKey = normalizePlateKey_(bData[i][1]);
-    if (!companyPlates[plateKey]) continue;
+    if (!companyPlates[plateKey] || isDemoCarBooking_(bData[i])) continue;
     const startMs = parseTimeSafe_(bData[i][5]);
     if (!startMs || startMs <= now || startMs > cutoff) continue;
     items.push({
@@ -2971,7 +3120,7 @@ function dailyExpiryCheck() {
 }
 function quickUpdateMileage(id, plate, newMile, clientIp, token) {
   try {
-    requireMutationAccess_(token);
+    const role = requireMutationAccess_(token);
     const mile = parseFloat(newMile);
     if (!isFinite(mile) || mile < 0) {
       return { success: false, msg: 'กรุณาระบุเลขไมล์ให้ถูกต้อง' };
@@ -2979,7 +3128,7 @@ function quickUpdateMileage(id, plate, newMile, clientIp, token) {
     const ss = getSpreadsheet_();
     const sheet = getSheetOrThrow_(ss, 'Vehicles');
     const data = sheet.getDataRange().getValues();
-    const actionEmail = Session.getActiveUser().getEmail() || 'Unknown User';
+    const actionEmail = getActionEmail_(role);
     const ip = sanitizeClientIp_(clientIp);
     const wantId = String(id || '').trim();
     const wantPlate = normalizePlateKey_(plate);

@@ -6,8 +6,12 @@
   const MUTATION_ACTIONS = new Set([
     'saveVehicle', 'saveVehicleManagement', 'deleteVehicle', 'saveBooking', 'deleteBooking',
     'quickUpdateMileage', 'saveAdminSettings', 'saveNameOption', 'saveManagedName', 'deleteManagedName',
-    'recordVehicleHandover', 'setVehicleTcLineNotify', 'setVehicleTcOptions', 'moveVehiclesToGroup'
+    'recordVehicleHandover', 'setVehicleTcLineNotify', 'setVehicleTcOptions', 'moveVehiclesToGroup',
+    'moveVehiclesBetweenGroups', 'saveVehicleGroup', 'deleteVehicleGroup', 'updateVehicleInfo', 'testLineUpcomingSummary'
   ]);
+  // Never put these in a URL (passwords would end up in history and server logs).
+  const POST_ONLY_ACTIONS = new Set(['verifyAdminLogin']);
+  const PREFETCH_TIMEOUT_MS = 20000;
 
   function getApiUrl() {
     return (window.EMD_GAS_API_URL || '').replace(/\/$/, '');
@@ -183,7 +187,10 @@
     const pre = window.__emdPrefetch;
     if (!pre || pre.action !== action || pre.token !== (token || '') || !pre.promise) return null;
     window.__emdPrefetch = null;
-    return pre.promise.then(function (packed) {
+    const timeout = new Promise(function (_, reject) {
+      setTimeout(function () { reject(timeoutError()); }, PREFETCH_TIMEOUT_MS);
+    });
+    return Promise.race([pre.promise, timeout]).then(function (packed) {
       if (!packed || !packed.ok) failHttp(packed ? packed.status : 0, packed && packed.text);
       return parseResponse(packed.text);
     });
@@ -206,12 +213,16 @@
     function get() { return emdApiGet(action, args, token, requestId); }
 
     // Mutations prefer POST (more reliable for Apps Script); reads prefer GET.
-    const run = isMutation
+    const run = POST_ONLY_ACTIONS.has(action)
+      ? attempt(post, null, 1)
+      : isMutation
       ? attempt(post, canGet ? get : null, 1)
       : attempt(canGet ? get : post, canGet ? post : null, 1);
 
     inflight[key] = run.finally(function () {
       delete inflight[key];
+      // Reads started before this write may carry old data: do not hand them to later callers.
+      if (isMutation) Object.keys(inflight).forEach(function (k) { delete inflight[k]; });
     });
     return inflight[key];
   };

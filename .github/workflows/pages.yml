@@ -22,6 +22,10 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - name: Rebuild Tailwind CSS
+        # Falls back to the committed css/tailwind.css if this fails.
+        run: npm run build:css
+        continue-on-error: true
       - name: Prepare site artifact
         run: |
           mkdir site

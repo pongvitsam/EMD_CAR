@@ -1,10 +1,12 @@
 /* EMD CAR — lightweight service worker for installable PWA (iOS/Android) */
-const CACHE_NAME = 'emd-car-shell-v12';
+const CACHE_NAME = 'emd-car-shell-v13';
 const SHELL_URLS = [
   './',
   './index.html',
   './config.js',
-  './js/api-client.js',
+  './js/api-client.js?v=8',
+  './css/tailwind.css',
+  './css/glass-theme.css',
   './favicon.svg',
   './favicon.ico',
   './manifest.webmanifest',
@@ -16,7 +18,8 @@ const SHELL_URLS = [
 self.addEventListener('install', function (event) {
   event.waitUntil(
     caches.open(CACHE_NAME).then(function (cache) {
-      return cache.addAll(SHELL_URLS).catch(function () {
+      // cache: 'reload' = ข้าม HTTP cache ไม่ให้เก็บไฟล์รุ่นเก่าลงแคชรุ่นใหม่
+      return cache.addAll(SHELL_URLS.map(function (url) { return new Request(url, { cache: 'reload' }); })).catch(function () {
         return Promise.all(
           SHELL_URLS.map(function (url) {
             return cache.add(url).catch(function () {});

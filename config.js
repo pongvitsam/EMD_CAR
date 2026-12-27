@@ -13,5 +13,11 @@ window.EMD_GAS_API_URL = 'https://script.google.com/macros/s/AKfycbzPf0bbISEeGRF
     dns.rel = 'dns-prefetch';
     dns.href = u.origin;
     document.head.appendChild(dns);
+    // Apps Script ส่งคำตอบจริงผ่านโดเมนนี้เสมอ (redirect)
+    const reply = document.createElement('link');
+    reply.rel = 'preconnect';
+    reply.href = 'https://script.googleusercontent.com';
+    reply.crossOrigin = 'anonymous';
+    document.head.appendChild(reply);
   } catch (e) {}
 })();
